@@ -2,8 +2,9 @@
 ///
 /// A capsule that hovers over the branch content: `BackdropFilter` blurs
 /// whatever scrolls beneath it, a translucent surface tint + hairline border
-/// sell the glass, and the active destination sits in a primary pill that
-/// pops (one-shot spring) whenever the selection moves. Render it as
+/// sell the glass, and the selected destination is highlighted by a primary
+/// pill that glides from the previous destination whenever the selection
+/// moves (spring overshoot as it settles). Render it as
 /// `Scaffold.bottomNavigationBar` together with `extendBody: true`, so the
 /// branch content actually passes under the glass.
 library;
@@ -66,6 +67,15 @@ class GlassNavBar extends StatelessWidget {
     final Color border = isLight
         ? Colors.white.withValues(alpha: 0.72)
         : colors.onSurface.withValues(alpha: 0.08);
+    // The pill is one layer behind the destination cells, so sliding it is a
+    // matter of animating an alignment across the equal-width cells.
+    final int count = destinations.length;
+    final Alignment pillAlignment = count < 2
+        ? Alignment.center
+        : Alignment(-1 + 2 * selectedIndex / (count - 1), 0);
+    final Duration motion = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 400);
 
     return SafeArea(
       top: false,
@@ -93,17 +103,51 @@ class GlassNavBar extends StatelessWidget {
                   borderRadius: BorderRadius.circular(32),
                   border: Border.all(color: border),
                 ),
-                child: Row(
+                child: Stack(
+                  fit: StackFit.expand,
                   children: <Widget>[
-                    for (int i = 0; i < destinations.length; i++)
-                      Expanded(
-                        child: _Destination(
-                          destination: destinations[i],
-                          selected: i == selectedIndex,
-                          isLight: isLight,
-                          onTap: () => onDestinationSelected(i),
+                    // The selection pill, behind every destination cell. It
+                    // fills one cell's width minus its inset and glides to
+                    // the tapped cell's alignment.
+                    Positioned.fill(
+                      child: AnimatedAlign(
+                        alignment: pillAlignment,
+                        duration: motion,
+                        curve: Curves.easeOutBack,
+                        child: FractionallySizedBox(
+                          widthFactor: 1 / count,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colors.primaryContainer,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: const SizedBox(
+                                  width: double.infinity,
+                                  height: 32,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
+                    ),
+                    Row(
+                      children: <Widget>[
+                        for (int i = 0; i < count; i++)
+                          Expanded(
+                            child: _Destination(
+                              destination: destinations[i],
+                              selected: i == selectedIndex,
+                              onTap: () => onDestinationSelected(i),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -115,19 +159,22 @@ class GlassNavBar extends StatelessWidget {
   }
 }
 
-/// One tappable destination: an inline icon + label, wrapped in the primary
-/// pill when selected.
+/// One tappable destination: an inline icon + label, laid over the shared
+/// selection pill owned by [GlassNavBar]. Its content cross-fades to the
+/// selected styling while the pill slides beneath.
 class _Destination extends StatelessWidget {
   const _Destination({
     required this.destination,
     required this.selected,
-    required this.isLight,
     required this.onTap,
   });
 
   final GlassNavDestination destination;
+
+  /// Whether this destination is the active one.
   final bool selected;
-  final bool isLight;
+
+  /// Called when the cell is tapped.
   final VoidCallback onTap;
 
   @override
@@ -136,9 +183,9 @@ class _Destination extends StatelessWidget {
     final Color content = selected
         ? colors.onPrimaryContainer
         : colors.onSurfaceVariant;
-    final IconData icon = selected
-        ? destination.selectedIcon
-        : destination.icon;
+    final Duration crossfade = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 200);
 
     return Tooltip(
       message: destination.label,
@@ -150,63 +197,34 @@ class _Destination extends StatelessWidget {
           key: destination.key,
           onTap: onTap,
           customBorder: const StadiumBorder(),
-          child: _PopIn(
-            key: ValueKey<bool>(selected),
-            animate: selected,
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: selected
-                  ? BoxDecoration(
-                      color: colors.primaryContainer,
-                      shape: BoxShape.rectangle,
-                      borderRadius: BorderRadius.circular(999),
-                    )
-                  : null,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(icon, size: 22, color: content),
-                  const SizedBox(width: 6),
-                  Text(
-                    destination.label,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color: content,
-                    ),
+          child: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                AnimatedSwitcher(
+                  duration: crossfade,
+                  child: Icon(
+                    selected ? destination.selectedIcon : destination.icon,
+                    key: ValueKey<bool>(selected),
+                    size: 22,
+                    color: content,
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 6),
+                AnimatedDefaultTextStyle(
+                  duration: crossfade,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: content,
+                  ),
+                  child: Text(destination.label),
+                ),
+              ],
             ),
           ),
         ),
       ),
-    );
-  }
-}
-
-/// The pill's one-shot spring pop: plays whenever [animate] turns true
-/// (fresh [key] remount), scales statically otherwise.
-class _PopIn extends StatelessWidget {
-  const _PopIn({required this.animate, required this.child, super.key});
-
-  /// Whether the pop plays (the destination is the selected one).
-  final bool animate;
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!animate || MediaQuery.disableAnimationsOf(context)) {
-      return child;
-    }
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.86, end: 1),
-      duration: const Duration(milliseconds: 450),
-      curve: Curves.easeOutBack,
-      builder: (BuildContext context, double t, Widget? _) =>
-          Transform.scale(scale: t, child: child),
     );
   }
 }
