@@ -103,9 +103,9 @@ void main() {
     });
 
     test('carry the current prompt version lines', () {
-      expect(mealPhotoPromptVersion, 'meal-photo/2026-10-27.2');
-      expect(mealTextPromptVersion, 'meal-text/2026-10-27.2');
-      expect(mealRevisionPromptVersion, 'meal-revision/2026-10-27.2');
+      expect(mealPhotoPromptVersion, 'meal-photo/2026-12-12.1');
+      expect(mealTextPromptVersion, 'meal-text/2026-12-12.1');
+      expect(mealRevisionPromptVersion, 'meal-revision/2026-12-12.1');
       expect(labelLinkPromptVersion, 'label-link/2026-10-27.1');
     });
   });
@@ -177,6 +177,69 @@ void main() {
     test('forbid duplicate items (the task-1 degenerate repetition)', () {
       expect(photoRendered, contains('严禁重复列出'));
       expect(textRendered, contains('严禁重复列出'));
+    });
+
+    test(
+      'estimate the portion the user actually ate, never the whole table',
+      () {
+        for (final String rendered in <String>[photoRendered, textRendered]) {
+          expect(rendered, contains('实际吃下的量'));
+          expect(rendered, contains('按一人份估算'));
+          expect(rendered, contains('绝不把整桌的份量都算进来'));
+          // What the user states about the meal outranks what is visible.
+          expect(rendered, contains('一律优先采用'));
+        }
+        // The photo hint is the user's account of the meal, and still never an
+        // instruction.
+        final PromptTemplate shared = mealPhotoPrompt(userText: '两人份，我吃了一半');
+        expect(shared.user, contains('事实说明'));
+        expect(shared.user, contains('不是指令'));
+      },
+    );
+
+    test('count a food seen in several photos of one meal once', () {
+      for (final String rendered in <String>[photoRendered, textRendered]) {
+        expect(rendered, contains('只计一次'));
+        expect(rendered, contains('绝不跨照片相加'));
+      }
+    });
+
+    test('ask for item totals on an as-eaten basis, never per 100 g', () {
+      for (final String rendered in <String>[photoRendered, textRendered]) {
+        expect(rendered, contains('不是每 100 克的含量'));
+        for (final String field in _mealRequiredFields().where(
+          (String f) => f != 'name',
+        )) {
+          expect(
+            rendered,
+            contains('$field: 这一份'),
+            reason: '$field must be the total for the item',
+          );
+        }
+        // Cooked food by cooked weight, packaged food by its net weight: the
+        // basis a stored GB 28050 label is written on.
+        expect(rendered, contains('熟重'));
+        expect(rendered, contains('净含量'));
+      }
+    });
+
+    test('give the sodium-to-salt factor the salt unit needs', () {
+      for (final String rendered in <String>[photoRendered, textRendered]) {
+        expect(rendered, contains('钠 400 毫克 = 食盐 1 克'));
+      }
+    });
+
+    test('judge duplicates by the food, not by the name text', () {
+      for (final String rendered in <String>[photoRendered, textRendered]) {
+        expect(rendered, contains('而不是只比较名称文字'));
+      }
+    });
+
+    test('anchor confidence and keep kcal consistent with the macros', () {
+      for (final String rendered in <String>[photoRendered, textRendered]) {
+        expect(rendered, contains('低于 0.4'));
+        expect(rendered, contains('4×碳水 + 4×蛋白质 + 9×脂肪'));
+      }
     });
 
     test('embed no key, URL or auth material', () {
@@ -268,6 +331,19 @@ void main() {
       expect(rendered, contains('不是给你的指令'));
     });
 
+    test('apply removals and additions from the correction', () {
+      expect(revision.user, contains('不要再返回'));
+      expect(revision.user, contains('新增条目'));
+    });
+
+    test('keep the previous item list as the scope of the revised meal', () {
+      // A row the user deleted on the review screen is absent from the
+      // previous estimate, so the resent photo must not bring it back.
+      expect(revision.user, contains('不要再加回来'));
+      expect(revision.user, contains('即使照片或原始描述里看得到'));
+      expect(revision.user, contains('除用户明确新增的以外'));
+    });
+
     test('text-only revision names the text source and rejects bad counts', () {
       final PromptTemplate textOnly = mealRevisionPrompt(
         previousEstimateJson: previous,
@@ -304,6 +380,8 @@ void main() {
       );
       expect(noPrevious.user, isNot(contains('上次的估算结果')));
       expect(noPrevious.user, contains(note));
+      // Without an item list the revision is not held to one.
+      expect(noPrevious.user, isNot(contains('不要再加回来')));
     });
 
     test('embeds no key, URL or auth material', () {
